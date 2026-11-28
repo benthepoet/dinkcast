@@ -949,36 +949,38 @@ int main(void)
         }
         n = n2;
     }
-    /* 14.4c loop trim: play-path ensure keeps current+next only. Non-live
-     * frames of the same seq are freed, so a long loop (treefire seq 20,
-     * 29 frames) cannot accumulate in VRAM (pvr_mem out at fr 16). */
+    /* 14.4c long loop (treefire seq 20, 29 frames): play-path ensure stays
+     * under the cpu_pixels byte cap by evicting the least recently drawn
+     * Screen frame (GOTCHAS: loop frames are kept, not trimmed to
+     * current+next; VRAM relief is the DC bound). Never Sticky 164. */
     if (seqs[20].prefix[0] != '\0') {
-        int f, i, cnt, worst = 0;
+        int f, had164 = seqs[164].prefix[0] != '\0' &&
+                        edraw_find(g, n, 164, 1) != NULL;
 
         edraw_load_frame(g, &n, seqs, 20, 1); /* opens the pack */
         for (f = 1; f <= 12; f++) {
             edraw_live_begin(g, n, seqs);
-            if (edraw_ensure_frame(g, &n, seqs, 20, f) != 0) {
-                fprintf(stderr, "FAIL trim ensure 20/%d\n", f);
+            if (edraw_ensure_frame(g, &n, seqs, 20, f) != 0 ||
+                edraw_find(g, n, 20, f) == NULL) {
+                fprintf(stderr, "FAIL loop ensure 20/%d\n", f);
                 edraw_free(g, n);
                 free(seqs);
                 return 1;
             }
-            cnt = 0;
-            for (i = 0; i < n; i++) {
-                if (g[i].seq == 20) {
-                    cnt++;
-                }
+            edraw_live_touch(g, n, 20, f);
+            if (edraw_cpu_bytes(g, n) > (size_t)DINK_MEM_CPU_PIXELS) {
+                fprintf(stderr, "FAIL loop cpu_pixels %u over cap\n",
+                        (unsigned)edraw_cpu_bytes(g, n));
+                edraw_free(g, n);
+                free(seqs);
+                return 1;
             }
-            if (cnt > worst) {
-                worst = cnt;
+            if (had164 && edraw_find(g, n, 164, 1) == NULL) {
+                fprintf(stderr, "FAIL loop evicted sticky 164\n");
+                edraw_free(g, n);
+                free(seqs);
+                return 1;
             }
-        }
-        if (worst > 2) {
-            fprintf(stderr, "FAIL loop trim kept %d frames of 20\n", worst);
-            edraw_free(g, n);
-            free(seqs);
-            return 1;
         }
     }
     /* 14.4c created crowd: remake Screen live then load_frame so unused
@@ -1089,6 +1091,143 @@ int main(void)
         }
         if (seqs[111].prefix[0] != '\0' && edraw_find(g, n, 111, 1) == NULL) {
             fprintf(stderr, "FAIL cave duck death 111\n");
+            edraw_free(g, n);
+            free(seqs);
+            return 1;
+        }
+    }
+    /* #192 bar fight: a full table must evict the least recently drawn
+     * Screen frame, not the first in array order. A frame drawn every
+     * tick (wall W) that another sprite's new frame needs a slot before W
+     * is drawn this tick must not be the victim while undrawn enter-path
+     * frames sit in the table. */
+    {
+        struct MapScreen bar;
+        int brec = (int)w.loc[34];
+        int s, nfill, wi = -1, wseq = 0, wfr = 0, aseq = 0, nfr = 0;
+        int t, k, wreload = 0, areload = 0, aloaded[4] = {0, 0, 0, 0};
+        char dir[160];
+
+        if (brec < 1 || map_load_record(brec, &bar) != 0) {
+            fprintf(stderr, "FAIL bar map 34\n");
+            edraw_free(g, n);
+            free(seqs);
+            return 1;
+        }
+        if (edraw_load_screen(bar.sprite, seqs, g, &n, 0) != 0) {
+            fprintf(stderr, "FAIL bar 34 edraw\n");
+            edraw_free(g, n);
+            free(seqs);
+            return 1;
+        }
+        /* A: a cached Screen seq with 4+ frames, none in the table. */
+        for (s = 1; s < DINK_MAX_SEQ && aseq == 0; s++) {
+            if (seqs[s].prefix[0] == '\0' || residency_is_sticky_seq(s)) {
+                continue;
+            }
+            seq_dir(&seqs[s], dir, sizeof(dir));
+            if (dir[0] == '\0' || !ff_is_cached(dir) ||
+                residency_is_always(dir)) {
+                continue;
+            }
+            nfr = ini_seq_len(s, seqs[s].nframes);
+            if (nfr < 4) {
+                continue;
+            }
+            for (k = 1; k <= 4; k++) {
+                if (edraw_find(g, n, s, k) != NULL) {
+                    break;
+                }
+            }
+            if (k > 4) {
+                aseq = s;
+            }
+        }
+        /* Fill to the first limit: 128 slots (DC: pixels drop after
+         * upload) or the cpu_pixels byte cap (host keeps CPU pixels). Both
+         * pick the victim in evict_slot. */
+        nfill = n;
+        {
+            int full = 0, f, before;
+
+            for (s = 1; s < DINK_MAX_SEQ && !full; s++) {
+                if (s == aseq || seqs[s].prefix[0] == '\0' ||
+                    residency_is_sticky_seq(s)) {
+                    continue;
+                }
+                seq_dir(&seqs[s], dir, sizeof(dir));
+                if (dir[0] == '\0' || !ff_is_cached(dir) ||
+                    residency_is_always(dir)) {
+                    continue;
+                }
+                nfr = ini_seq_len(s, seqs[s].nframes);
+                for (f = 1; f <= (nfr > 0 ? nfr : 1) && !full; f++) {
+                    if (edraw_find(g, nfill, s, f) != NULL) {
+                        continue;
+                    }
+                    before = nfill;
+                    edraw_load_frame(g, &nfill, seqs, s, f);
+                    full = nfill >= DINK_EDGFX_MAX || nfill <= before;
+                }
+            }
+            if (!full) {
+                nfill = -1;
+            }
+        }
+        if (nfill < 0) {
+            fprintf(stderr, "FAIL bar lru table never filled n=%d\n", n);
+            edraw_free(g, n);
+            free(seqs);
+            return 1;
+        }
+        n = nfill;
+        /* W: the first evictable cached Screen frame in array order. */
+        for (i = 0; i < n && wi < 0; i++) {
+            if (residency_is_sticky_seq(g[i].seq)) {
+                continue;
+            }
+            seq_dir(&seqs[g[i].seq], dir, sizeof(dir));
+            if (dir[0] != '\0' && ff_is_cached(dir) &&
+                !residency_is_always(dir)) {
+                wi = i;
+            }
+        }
+        if (aseq == 0 || wi < 0) {
+            fprintf(stderr, "FAIL bar lru setup a=%d n=%d w=%d\n", aseq, n,
+                    wi);
+            edraw_free(g, n);
+            free(seqs);
+            return 1;
+        }
+        wseq = g[wi].seq;
+        wfr = g[wi].frame;
+        /* Enter-path frames go undrawn for a few ticks; the wall is drawn
+         * every tick. */
+        for (t = 0; t < 3; t++) {
+            edraw_live_begin(g, n, seqs);
+            edraw_live_touch(g, n, wseq, wfr);
+        }
+        for (t = 0; t < 16; t++) {
+            k = t % 4;
+            edraw_live_begin(g, n, seqs);
+            if (edraw_find(g, n, aseq, k + 1) == NULL) {
+                if (aloaded[k]) {
+                    areload++;
+                }
+                aloaded[k] = 1;
+            }
+            (void)edraw_ensure_frame(g, &n, seqs, aseq, k + 1);
+            edraw_live_touch(g, n, aseq, k + 1);
+            if (edraw_find(g, n, wseq, wfr) == NULL) {
+                wreload++;
+            }
+            (void)edraw_ensure_frame(g, &n, seqs, wseq, wfr);
+            edraw_live_touch(g, n, wseq, wfr);
+        }
+        if (wreload > 0 || areload > 0) {
+            fprintf(stderr,
+                    "FAIL bar lru wall %d/%d reloads=%d cycle %d reloads=%d\n",
+                    wseq, wfr, wreload, aseq, areload);
             edraw_free(g, n);
             free(seqs);
             return 1;

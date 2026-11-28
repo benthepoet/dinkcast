@@ -680,7 +680,7 @@ Only after 14.4a numbers exist.
 
 **Do not start** until the requester says go. Not 14.6. Not a visual gate. After 14.5 disc; **before 14.3**.
 
-1. Play-path `ensure_frame` victim = §1.2.1: never Always, never Sticky (Dink facing, seq 164). Prefer a Screen pixel whose pack is still `ff_cached` so the frame can decode again. **No** seq-id ranges (`110..129`, `>= 200`, “innwalls vs oldman”).
+1. Play-path `ensure_frame` victim = §1.2.1: never Always, never Sticky (Dink facing, seq 164). Prefer a Screen pixel whose pack is still `ff_cached` so the frame can decode again. Within that class tier, the **least recently drawn** frame goes first (same order as item 5's VRAM victims). Recency is only the tie-break, never the class. Array order is not a policy: it picked frames drawn last tick (bar fight #192). **No** seq-id ranges (`110..129`, `>= 200`, “innwalls vs oldman”).
 2. Enter-path fill order stays combat death (164, duck 110/120, pig/pill/dragon walk) before people walks (#88). `create_sprite` / created people use the same class order — do not dump every walk frame into the table first.
 3. If a decode would exceed **2.0 MB** `cpu_pixels`, `mem refuse pool=cpu_pixels` (keep previous pixels, log skip). 96 is an array bound: grow it only with a byte check, or evict first. Slot-full is not a different policy from byte-full.
 4. Log `edraw evict` once per need, not a per-tick `edraw full skip`. Failed decode after evict must not leave `*n` stale.

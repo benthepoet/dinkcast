@@ -145,8 +145,9 @@ static const char *pixel_class_name(int cls)
     return "screen";
 }
 
-/* Screen pixels only. Prefer unused; pack still cached. unused_only skips
- * live frames so a cpu_pixels miss cannot thrash two live seqs each tick. */
+/* Screen pixels only. Prefer unused; pack still cached; then least
+ * recently drawn (`used`). unused_only skips live frames so a cpu_pixels
+ * miss cannot thrash two live seqs each tick. */
 static int evict_slot(struct EdGfx *g, int *got, struct SeqInfo *seqs,
                       int keep_seq, int keep_frame, int gpu_wait,
                       int unused_only)
@@ -171,8 +172,14 @@ static int evict_slot(struct EdGfx *g, int *got, struct SeqInfo *seqs,
         if (unused_only && !unused) {
             continue;
         }
+        /* Class tiers first (unused, then cached pack), then least
+         * recently drawn. Array order picked a frame drawn last tick
+         * (bar fight #192: walls and a fighter's cycle evicted each other
+         * every tick while ~100 enter-path frames sat undrawn). */
         if (pick < 0 || (unused && !pick_unused) ||
-            (unused == pick_unused && cached && !pick_cached)) {
+            (unused == pick_unused && cached && !pick_cached) ||
+            (unused == pick_unused && cached == pick_cached &&
+             g[i].used < g[pick].used)) {
             pick = i;
             pick_cached = cached;
             pick_unused = unused;
