@@ -511,6 +511,20 @@ static void edraw_live_this_draw(struct SeqInfo *seqs, int ned)
         }
         edraw_live_touch(g_edg, ned, sq, fr);
     }
+    /* Baked background rows (bg_bake cleared their editor `active`) are
+     * drawn every tick too. Untouched, a wall sat unused with a stale
+     * `used` and was the first victim for a fighter's frame (#192).
+     * Same filter as the bg draw loop. */
+    for (ei = 0; ei < g_nbg; ei++) {
+        const struct EditorSprite *bes = &g_bg[ei].es;
+
+        if (bes->type != 0 ||
+            !editor_sprite_draw(bes, script_play_vision())) {
+            continue;
+        }
+        fr = (int)bes->frame < 1 ? 1 : (int)bes->frame;
+        edraw_live_touch(g_edg, ned, (int)bes->seq, fr);
+    }
     for (ei = 1; ei <= 99; ei++) {
         if (!brains_seq_frame(ei, &sq, &fr)) {
             continue;
