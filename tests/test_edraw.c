@@ -29,6 +29,17 @@ static void seq_dir(const struct SeqInfo *seq, char *dir, size_t n)
     snprintf(dir, n, "%.*s/dir.ff", (int)(sl - seq->prefix), seq->prefix);
 }
 
+/* DC: Screen pixels drop after PVR upload, so the 128-slot table (not
+ * the cpu_pixels cap) is what fills in a fight. */
+static void drop_all_cpu(struct EdGfx *g, int n)
+{
+    int i;
+
+    for (i = 0; i < n; i++) {
+        sprite_drop_cpu(&g[i].fr);
+    }
+}
+
 static int die_frames_ok(struct EdGfx *g, int n, struct SeqInfo *seqs)
 {
     int nfr, f;
@@ -1143,9 +1154,9 @@ int main(void)
                 aseq = s;
             }
         }
-        /* Fill to the first limit: 128 slots (DC: pixels drop after
-         * upload) or the cpu_pixels byte cap (host keeps CPU pixels). Both
-         * pick the victim in evict_slot. */
+        /* Fill the 128 slots DC-shaped (CPU pixels dropped after each
+         * load, as after PVR upload). */
+        drop_all_cpu(g, n);
         nfill = n;
         {
             int full = 0, f, before;
@@ -1167,9 +1178,11 @@ int main(void)
                     }
                     before = nfill;
                     edraw_load_frame(g, &nfill, seqs, s, f);
-                    full = nfill >= DINK_EDGFX_MAX || nfill <= before;
+                    drop_all_cpu(g, nfill);
+                    full = nfill >= DINK_EDGFX_MAX;
                 }
             }
+            (void)before;
             if (!full) {
                 nfill = -1;
             }
@@ -1217,11 +1230,13 @@ int main(void)
                 aloaded[k] = 1;
             }
             (void)edraw_ensure_frame(g, &n, seqs, aseq, k + 1);
+            drop_all_cpu(g, n);
             edraw_live_touch(g, n, aseq, k + 1);
             if (edraw_find(g, n, wseq, wfr) == NULL) {
                 wreload++;
             }
             (void)edraw_ensure_frame(g, &n, seqs, wseq, wfr);
+            drop_all_cpu(g, n);
             edraw_live_touch(g, n, wseq, wfr);
         }
         if (wreload > 0 || areload > 0) {
